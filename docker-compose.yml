@@ -1,0 +1,86 @@
+version: "3.9"
+
+services:
+
+  # ── Ollama (LLM local) ──────────────────────────────────────
+  ollama:
+    image: ollama/ollama:latest
+    container_name: ai-doc-ollama
+    volumes:
+      - ollama_data:/root/.ollama
+    ports:
+      - "11434:11434"
+    # Descomenta si tienes GPU NVIDIA:
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # ── Descarga modelos al arrancar ────────────────────────────
+  ollama-setup:
+    image: ollama/ollama:latest
+    container_name: ai-doc-ollama-setup
+    volumes:
+      - ollama_data:/root/.ollama
+    depends_on:
+      ollama:
+        condition: service_healthy
+    entrypoint: >
+      sh -c "
+        ollama pull llama3.2 &&
+        ollama pull nomic-embed-text &&
+        echo '✅ Modelos descargados correctamente'
+      "
+    environment:
+      - OLLAMA_HOST=http://ollama:11434
+    restart: "no"
+
+  # ── Backend FastAPI ─────────────────────────────────────────
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: ai-doc-backend
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend/app:/app/app          # hot-reload en desarrollo
+      - doc_uploads:/data/uploads
+      - chroma_data:/data/chroma
+    environment:
+      - OLLAMA_BASE_URL=http://ollama:11434
+      - OLLAMA_LLM_MODEL=llama3.2
+      - OLLAMA_EMBED_MODEL=nomic-embed-text
+      - CHROMA_PERSIST_DIR=/data/chroma
+      - UPLOAD_DIR=/data/uploads
+    depends_on:
+      ollama:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ── Frontend (servidor estático simple) ─────────────────────
+  frontend:
+    image: nginx:alpine
+    container_name: ai-doc-frontend
+    ports:
+      - "3000:80"
+    volumes:
+      - ./frontend:/usr/share/nginx/html:ro
+      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+volumes:
+  ollama_data:
+  doc_uploads:
+  chroma_data:
